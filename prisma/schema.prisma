@@ -1,0 +1,283 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified Boolean?
+  image         String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  
+  role          String?   @default("user") // admin, tech, readonly (or user)
+  banned        Boolean?
+
+  sessions      Session[]
+  accounts      Account[]
+  
+  assignedTickets Ticket[] @relation("AssignedTech")
+  assignments     TicketAssignment[] @relation("Assigner")
+  auditLogs       AuditLog[] // Actions performed by this user
+  comments        TicketComment[]
+  
+  // New relations
+  files         File[]
+  articles      KnowledgeBaseArticle[]
+
+  @@map("user")
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id @default(cuid())
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@map("account")
+}
+
+model Verification {
+  id         String    @id @default(cuid())
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime? @default(now())
+  updatedAt  DateTime? @updatedAt
+
+  @@map("verification")
+}
+
+// --- Ticket System Models ---
+
+enum TicketStatus {
+  NEW
+  ASSIGNED
+  IN_PROCESS
+  RESOLVED
+  CLOSED
+}
+
+enum TicketPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum TicketChannel {
+  WEB
+  EMAIL
+}
+
+model Ticket {
+  id             Int       @id @default(autoincrement()) // Human readable number
+  subject        String
+  description    String
+  status         TicketStatus @default(NEW)
+  priority       TicketPriority @default(MEDIUM)
+  channel        TicketChannel @default(WEB)
+  
+  // Secure access for guests
+  editCode       String?   @default(uuid()) // Unique code for guest editing
+  
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  startedAt      DateTime? // First assignment or status change to IN_PROCESS
+  closedAt       DateTime?
+  
+  // Metrics
+  resolutionTime Int?      // Total resolution time in minutes
+
+  // Relations
+  assignedToId   String?
+  assignedTo     User?     @relation("AssignedTech", fields: [assignedToId], references: [id])
+  
+  externalContactId String?
+  externalContact   ExternalContact? @relation(fields: [externalContactId], references: [id])
+
+  statusHistory TicketStatusHistory[]
+  assignments   TicketAssignment[]
+  comments      TicketComment[]
+  auditLogs     AuditLog[]
+  
+  // New relations
+  attachments   File[]
+
+  @@map("ticket")
+}
+
+model TicketComment {
+  id        String   @id @default(cuid())
+  content   String
+  ticketId  Int
+  ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  userId    String?  // Null if external user
+  user      User?    @relation(fields: [userId], references: [id])
+  createdAt DateTime @default(now())
+  
+  // New relations
+  attachments File[]
+  
+  @@map("ticket_comment")
+}
+
+model ExternalContact {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  phone     String?
+  name      String?
+  isPriority Boolean @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  
+  tickets   Ticket[]
+
+  @@map("external_contact")
+}
+
+model TicketStatusHistory {
+  id        String   @id @default(cuid())
+  ticketId  Int
+  ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  status    TicketStatus
+  changedBy String?  // User ID or "SYSTEM" or External Email? Keeping string for flexibility
+  changedAt DateTime @default(now())
+
+  @@map("ticket_status_history")
+}
+
+model TicketAssignment {
+  id         String   @id @default(cuid())
+  ticketId   Int
+  ticket     Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  assigneeId String   // User ID assigned (Tech)
+  assignerId String   // User ID who assigned (Admin)
+  assigner   User     @relation("Assigner", fields: [assignerId], references: [id])
+  assignedAt DateTime @default(now())
+
+  @@map("ticket_assignment")
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  userId    String?
+  user      User?    @relation(fields: [userId], references: [id])
+  action    String
+  details   String?
+  ticketId  Int?
+  ticket    Ticket?  @relation(fields: [ticketId], references: [id])
+  createdAt DateTime @default(now())
+  ipAddress String?
+
+  @@map("audit_log")
+}
+
+// --- File Management ---
+
+model File {
+  id          String   @id @default(cuid())
+  name        String
+  key         String   // S3 Key
+  bucket      String
+  mimeType    String
+  size        Int
+  url         String?  // Optional: direct URL if public
+  
+  uploadedById String?
+  uploadedBy   User?   @relation(fields: [uploadedById], references: [id])
+  
+  ticketId    Int?
+  ticket      Ticket? @relation(fields: [ticketId], references: [id])
+  
+  commentId   String?
+  comment     TicketComment? @relation(fields: [commentId], references: [id])
+
+  kbArticleId String?
+  kbArticle   KnowledgeBaseArticle? @relation(fields: [kbArticleId], references: [id])
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("file")
+}
+
+// --- Knowledge Base ---
+
+enum KnowledgeBaseVisibility {
+  PUBLIC
+  AUTHENTICATED
+  INTERNAL
+}
+
+model KnowledgeBaseCategory {
+  id          String   @id @default(cuid())
+  name        String
+  slug        String   @unique
+  description String?
+  
+  parentId    String?
+  parent      KnowledgeBaseCategory? @relation("CategoryHierarchy", fields: [parentId], references: [id])
+  children    KnowledgeBaseCategory[] @relation("CategoryHierarchy")
+
+  articles    KnowledgeBaseArticle[]
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("knowledge_base_category")
+}
+
+model KnowledgeBaseArticle {
+  id          String   @id @default(cuid())
+  title       String
+  slug        String   @unique
+  content     String   @db.Text
+  
+  categoryId  String
+  category    KnowledgeBaseCategory @relation(fields: [categoryId], references: [id])
+  
+  authorId    String
+  author      User     @relation(fields: [authorId], references: [id])
+  
+  visibility  KnowledgeBaseVisibility @default(INTERNAL)
+  isPublished Boolean  @default(false)
+  
+  files       File[]
+  tags        String[] // Array of strings for simple tagging
+
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("knowledge_base_article")
+}
